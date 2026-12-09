@@ -236,8 +236,62 @@ def _fmt_span(seconds):
     return f"{s / (365.25 * 86400):.1f}y"
 
 
+def _embedder_fell_back(vault: Vault) -> bool:
+    """Did the call just made embed its text with the lexical fallback?"""
+    return getattr(vault.embedder, "last_backend", "model") != "model"
+
+
+def _fallback_note(vault: Vault, wrote: bool) -> str:
+    """Tell the MODEL when the embedding endpoint did not answer.
+
+    THE WARNING NEVER REACHED ANYONE WHO COULD ACT ON IT. With the endpoint down,
+    `EmbeddingProvider` silently encodes with a lexical hash (measured: "the
+    server is down" scores 0.783 against "the server is up") and raises ONE
+    `RuntimeWarning` per process. Under MCP that warning goes to the server's
+    stderr, which the assistant never reads, so it went on storing facts it could
+    not retrieve by meaning and answering from word overlap, with nothing in any
+    reply to say so -- and a second outage in the same process warned nobody at
+    all. The note is attached to every reply whose text was encoded that way.
+    """
+    if not _embedder_fell_back(vault):
+        return ""
+    where = getattr(vault.embedder, "base_url", None) or "the embedding endpoint"
+    what = ("This was stored with a word-matching fallback that does not understand "
+            "meaning, so a differently worded question may not find it later."
+            if wrote else
+            "This search matched words, not meaning, so relevant memories may be "
+            "missing or ranked wrongly.")
+    return (f"\n\nWARNING: the embedding model did not answer ({where}). {what} "
+            "Tell the user to start their embedding server (for Ollama: `ollama "
+            "serve` and `ollama pull nomic-embed-text`)"
+            + (", then store this again." if wrote else "."))
+
+
+#: What `nanomem_stats` shows. `Vault.stats()` returns ~70 keys (~3.3k chars,
+#: one of them an 1,100-character methodology paragraph) for engineers tuning
+#: the engine; an assistant reading the tool result needs a dozen of them.
+_MCP_STATS_KEYS = (
+    "file_path", "file_size_mb", "total_documents", "memtable_pending",
+    "encrypted_at_rest", "cipher", "embed_dim", "engine_version",
+    "integrity_errors", "truncated_tail_bytes", "read_only",
+)
+
+
+#: Tools that embed text on every call, so can hit the lexical fallback.
+_EMBEDDING_TOOLS = frozenset({
+    "nanomem_add", "nanomem_search", "nanomem_history", "nanomem_as_of",
+})
+
+
 def dispatch(vault: Vault, tool_name: str, args: Dict[str, Any]) -> str:
     """Run one tool and return the text an MCP client should see."""
+    reply = _dispatch(vault, tool_name, args)
+    if tool_name in _EMBEDDING_TOOLS:
+        reply += _fallback_note(vault, wrote=(tool_name == "nanomem_add"))
+    return reply
+
+
+def _dispatch(vault: Vault, tool_name: str, args: Dict[str, Any]) -> str:
     if tool_name == "nanomem_add":
         # AN AGENT COULD NOT DECLARE AN ATTRIBUTE HERE UNTIL 0.7.12.
         # The README's stated mitigation for the tagger -- "if your application
@@ -395,7 +449,12 @@ def dispatch(vault: Vault, tool_name: str, args: Dict[str, Any]) -> str:
         return "\n".join(out)
 
     if tool_name == "nanomem_stats":
-        return json.dumps(vault.stats(), indent=2, default=str)
+        s = vault.stats()
+        out = {k: s[k] for k in _MCP_STATS_KEYS if k in s}
+        out["embed_model"] = getattr(vault.embedder, "model", None)
+        out["embed_endpoint"] = getattr(vault.embedder, "base_url", None)
+        out["embed_backend_last_call"] = getattr(vault.embedder, "last_backend", "model")
+        return json.dumps(out, indent=2, default=str)
 
     # A plain string here became a NORMAL result: the client saw a successful
     # call whose content happened to read "Unknown tool", with no isError and no

@@ -1,7 +1,7 @@
 {
   "summary": {
-    "total": 63,
-    "with_test": 49,
+    "total": 66,
+    "with_test": 52,
     "waived_not_a_claim": 14,
     "still_unmapped": 0
   },
@@ -397,6 +397,27 @@
       "claim": "The label does not come from the model: run the same demo with no embedding endpoint reachable at all and the `SUPERSEDED` line is still there, because it is computed from revision order rather than similarity.",
       "id": "C062",
       "test": "test_the_label_does_not_come_from_the_embedding_model",
+      "waived": null
+    },
+    {
+      "source": "README.md",
+      "claim": "A hard kill (`kill -9`, power loss) can lose the records added since the last flush, so call `v.flush()` after a write that must survive one.",
+      "id": "C063",
+      "test": "test_a_hard_exit_keeps_flushed_records_and_loses_unflushed_ones",
+      "waived": null
+    },
+    {
+      "source": "Vault.close",
+      "claim": "A hard kill can lose the records added since the last flush, so call ``flush()`` when a write must survive one.",
+      "id": "C064",
+      "test": "test_a_hard_exit_keeps_flushed_records_and_loses_unflushed_ones",
+      "waived": null
+    },
+    {
+      "source": "Vault.close",
+      "claim": "A vault that is never closed is closed for you at interpreter exit or when it is garbage-collected, so a normal exit does not lose writes.",
+      "id": "C065",
+      "test": "test_unclosed_vault_is_flushed_at_interpreter_exit",
       "waived": null
     }
   ]

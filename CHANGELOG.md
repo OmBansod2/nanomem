@@ -6,6 +6,76 @@ number below is from one of those files.
 
 ---
 
+## 0.8.4 — engine 3.4.7. The README's first example saved nothing.
+
+### An unclosed Vault lost every pending record on a normal exit
+
+`add()` puts a record in the in-RAM memtable and spills a block to disk every 50
+records, on `flush()`, or on `close()`. Nothing flushed at interpreter exit. The
+README's opening Python sample -- `v = Vault("memory.dat")`, three `add()` calls,
+no `close()` -- printed the right answer and left a 256-byte file holding **0
+records**. Twenty `add()` calls followed by a normal exit: 0 records. Anyone who
+copied the sample and reopened the vault found it empty.
+
+Every open `Vault` is now tracked in a `weakref.WeakSet` and closed (which
+flushes) by an `atexit` hook, or by `__del__` when it is garbage-collected. A
+forked child inherits a copy of the object and its memtable; the owning pid is
+recorded so the child never writes the parent's pending records a second time.
+A hard kill (`kill -9`, power loss, `os._exit`) can still lose the records added
+since the last flush -- that is what `flush()` is for, and the README now says so.
+The sample itself now ends with `v.close()`.
+
+The MCP server was never affected: it has flushed every write before replying
+since 0.7.18.
+
+Pinned by `tests/test_084_fixes.py`: exit without close, garbage collection, a
+forked child, a hard exit, and an idempotent explicit close.
+
+### A superseded record could outrank its own current value
+
+With no declared entity, "I work at Acme Corp." (tagged `career`, superseded)
+ranked **first** at 1.092 for "where do I work", above "I switched again, I work
+at Globex now." (`career`, current) at 0.885 -- measured with nomic-embed-text.
+The tagger filed the middle record, "I moved jobs, I now work at Initech.", as
+`location`; the relevance floor then dropped Globex from the `career` group,
+leaving it one member; Acme received `group_hoist`; and `_widen_group`, because
+the group had fewer than two members, REPLACED it with the cosine window. The
+window was anchored on the `location` record and did not contain Acme, so the
+revision lead was applied to a group without it, and Acme kept a boost no group
+member could close.
+
+A one-member tagged group whose member is not in the window is now widened by
+re-reading the window with the TAGGED record as its leader, under the same
+`_tag_compatible` rule the window applies to its own leader (untagged, matching
+tag, or an explicit revision marker). The case above now ranks Globex first at
+1.135 and Acme last. When fewer than two members survive, the 0.8.3 behaviour is
+kept exactly. A plain union was tried first and is wrong: it let "My mobile
+number is ..." join a [desk phone] group and, being newer, take the lead -- 3
+regressions in `test_round5_temporal.py` and `test_vault.py`, all passing with
+the rule that shipped.
+
+Engine bumps to 3.4.7 because ranking moved. The vectors are recorded in
+`tests/data/split_chain_nomic.npz`, so the regression test is hermetic.
+
+### The MCP server never told the assistant that embeddings had fallen back
+
+With the embedding endpoint down, text is encoded with the lexical fallback
+("the server is down" scores 0.783 against "the server is up") and ONE
+`RuntimeWarning` is raised per process. Under MCP that goes to stderr, which the
+assistant never reads, and a second outage in the same process warns nobody.
+`nanomem_add`, `nanomem_search`, `nanomem_history` and `nanomem_as_of` now append
+a WARNING to their reply whenever the call was encoded by the fallback, naming
+the endpoint and what to do about it.
+
+### `nanomem_stats` handed the assistant 3,266 characters of engine internals
+
+It returned all 73 keys of `Vault.stats()`, including a 1,136-character
+methodology paragraph. It now returns 14 -- size, document count, pending
+writes, encryption, embedding model, endpoint and which encoder served the last
+call, integrity -- in 478 characters. `Vault.stats()` itself is unchanged.
+
+---
+
 ## 0.8.3 — engine 3.4.6 (unchanged). Every call dialled a daemon that was not there.
 
 ### A Windows install paid ~4 seconds on every add() and every search()
