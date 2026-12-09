@@ -5,8 +5,10 @@ Primary public API for the nanomem continuous memory engine.
 Provides a clean, intuitive 4-method interface: add(), search(), chat(), and ask().
 """
 
+import atexit
 import os
 import warnings
+import weakref
 import time
 import json
 import urllib.parse
@@ -20,6 +22,25 @@ from .errors import NanomemError, NotEncryptedError, PasswordRequiredError
 
 _KEEP_PW = object()      # "inherit this vault's password" sentinel
 _UNSET_PW = object()     # "the caller said nothing about a password" sentinel
+
+# AN UNCLOSED VAULT USED TO LOSE ITS PENDING WRITES. `add()` puts a record in the
+# in-RAM memtable and only spills a block to disk every BLOCK_CAPACITY (50)
+# records, on `flush()` or on `close()`. Nothing flushed at interpreter exit, so
+# the README's own first example -- `v = Vault("memory.dat")`, three `add()`
+# calls, no `close()` -- printed the right answer and left a 256-byte file with
+# ZERO records in it (measured on 0.8.3). Every Vault that is still open is now
+# tracked here, weakly, and closed (which flushes) at interpreter exit or when it
+# is garbage-collected. A hard kill (SIGKILL, power loss) can still lose the
+# records added since the last flush: call `flush()` when a write must be durable.
+_OPEN_VAULTS: "weakref.WeakSet" = weakref.WeakSet()
+
+
+def _close_open_vaults_at_exit() -> None:
+    for v in list(_OPEN_VAULTS):
+        v._close_unclosed("interpreter exit")
+
+
+atexit.register(_close_open_vaults_at_exit)
 
 
 def resolve_vault_path(name, root: str, suffix: str = ".dat") -> str:
@@ -632,6 +653,12 @@ class Vault:
         self.llm_base_url = llm_base_url or os.getenv("NANOMEM_LLM_URL", os.getenv("LLM_BASE_URL"))
         self.api_key = api_key or os.getenv("OPENAI_API_KEY", "")
         self.last_id: Optional[str] = None
+        # Flushed at interpreter exit / garbage collection if never closed; see
+        # `_OPEN_VAULTS`. The pid is recorded so that a forked child, which
+        # inherits a copy of this object and its memtable, never writes the
+        # parent's pending records a second time.
+        self._owner_pid = os.getpid()
+        _OPEN_VAULTS.add(self)
 
     #: Bytes of source text per ingested chunk, used ONLY to pre-size the arena
     #: for a directory ingest before anything has been read. See
@@ -3131,9 +3158,35 @@ class Vault:
         }
 
     def close(self):
-        """Flush pending facts and release the engine. Idempotent."""
+        """Flush pending facts and release the engine. Idempotent.
+
+        A vault that is never closed is closed for you at interpreter exit or
+        when it is garbage-collected, so a normal exit does not lose writes. A
+        hard kill can lose the records added since the last flush, so call
+        ``flush()`` when a write must survive one.
+        """
+        _OPEN_VAULTS.discard(self)
         self.flush()
         self.engine.close()
+
+    def _close_unclosed(self, why: str) -> None:
+        """Close a vault its caller never closed. Never raises."""
+        try:
+            engine = getattr(self, "engine", None)
+            if engine is None or getattr(engine, "_closed", True):
+                return
+            if getattr(self, "_owner_pid", None) != os.getpid():
+                return
+            self.close()
+        except Exception as exc:  # a failed flush must not crash shutdown or GC
+            try:
+                warnings.warn(f"nanomem: could not flush {getattr(self, 'path', '?')} "
+                              f"at {why}: {exc}", RuntimeWarning, stacklevel=2)
+            except Exception:
+                pass
+
+    def __del__(self):
+        self._close_unclosed("garbage collection")
 
     def __enter__(self):
         return self

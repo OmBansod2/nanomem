@@ -111,12 +111,22 @@ print(v.search("where do I work", as_of=now - 200*DAY)[0]["text"])
 f = v.volatility()[0]
 print(f["entity"], f["n_revisions"], round(f["median_interval"]/DAY))
 # employer 3 145
+
+v.close()    # or `with Vault("memory.dat") as v:`
 ```
 
 One file on disk. One runtime dependency (`numpy`). No server, no daemon, no
 index to rebuild. Search is **exact** — a full cosine scan, not an approximate
 index — so recall is 100% by construction and every interesting question is
 about time rather than ranking.
+
+**When a write reaches disk.** `add()` buffers records in memory and writes them
+in blocks of 50. `close()`, leaving a `with Vault(...)` block, or a normal
+interpreter exit writes the rest. A hard kill (`kill -9`, power loss) can lose
+the records added since the last flush, so call `v.flush()` after a write that
+must survive one. Through 0.8.3 a vault that was never closed lost its pending
+records even on a normal exit, which is what the example above did when it had
+no `close()`. The MCP server flushes every write before it replies.
 
 ## It tells you when the answer is cut short
 
@@ -200,7 +210,7 @@ about the same thing — and you know that, while the tagger is guessing.
 
 ---
 
-Package 0.8.3 · engine 3.4.6 · container format 3 · arena cache format 4.
+Package 0.8.4 · engine 3.4.7 · container format 3 · arena cache format 4.
 
 **Licence: Apache-2.0.** Use it commercially, modify it, ship it inside a
 closed-source product — keep the `LICENSE` and `NOTICE` files with any
@@ -250,7 +260,7 @@ default it is not).
 python3 -m pytest -q
 ```
 
-845 tests, no network needed.
+854 tests, no network needed.
 
 There is no `test_security.py`. Earlier versions of this README told you to run
 one to "prove that zero plaintext exists on disk"; that file never existed, and

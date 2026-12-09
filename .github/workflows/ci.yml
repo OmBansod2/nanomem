@@ -33,7 +33,13 @@ jobs:
           # because PEP 639 landed in setuptools 77 and setuptools 77 needs 3.9.
           # The claim was raised to match; the job stays, one version lower than
           # nothing, so the floor is never a guess again.
-          - {os: ubuntu-latest,  python: "3.9"}
+          #
+          # PINNED, NOT -latest. ubuntu-latest moved to 26.04, and setup-python
+          # has no 3.9 build for it (3.9 reached end of life before 26.04
+          # shipped; the last build, 3.9.25, exists for 22.04 and 24.04 only),
+          # so this job failed before running a test: "The version '3.9' with
+          # architecture 'x64' was not found for Ubuntu 26.04".
+          - {os: ubuntu-24.04,   python: "3.9"}
           - {os: ubuntu-latest,  python: "3.11"}
           - {os: ubuntu-latest,  python: "3.13"}
           # Windows is the platform with a real documented weakness: msvcrt has

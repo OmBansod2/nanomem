@@ -28,6 +28,7 @@ recursive-include evidence *.json *.md *.py *.txt
 recursive-include nanomem/assets *.npz
 recursive-include tests *.py
 include tests/data/adjacent_attributes.npz
+include tests/data/split_chain_nomic.npz
 include tests/data/fixture_vocab.txt
 
 # Never ship: a real vault written by demo.py, the previous build's outputs, or

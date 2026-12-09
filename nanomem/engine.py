@@ -149,7 +149,7 @@ from .errors import (ClosedVaultError, ContainerReplacedError, CorruptContainerE
 #: live engine now raises `VaultShrankError` instead of faulting the process.
 #: The version moves because the default layout on disk, and one failure mode,
 #: both changed with no argument change.
-ENGINE_VERSION = "3.4.6"
+ENGINE_VERSION = "3.4.7"
 MT_BASE = 1 << 40                      # virtual row ids for unflushed records
 _KEEP = object()                       # sentinel for "leave this as it is"
 
@@ -2565,7 +2565,34 @@ class VaultEngine:
         """
         if self.window_delta > 0 and (group.size < 2 or self.window_union):
             win = self._cosine_window(cos, mask, rows, ent)
-            if group.size < 2:
+            if group.size == 1 and win.size and group[0] not in win:
+                # A ONE-MEMBER TAGGED GROUP MUST NOT SIMPLY BE REPLACED. Taking
+                # `group = win` throws the tagged member away -- after
+                # `_resolve_revisions` has already given it `group_hoist` -- so
+                # the revision lead runs on a group that does not contain it, and
+                # a superseded record can outrank its own current value. Measured
+                # through 0.8.3 with nomic-embed-text, no declared entity:
+                # "I work at Acme Corp." (career, superseded) ranked first at
+                # 1.092 over "I switched again, I work at Globex now." (career,
+                # current) at 0.885. The relevance floor had dropped Globex from
+                # the tagged group, and the window, anchored on a
+                # `location`-tagged record, did not contain Acme.
+                #
+                # The window is re-read with the TAGGED member as its leader,
+                # under the same `_tag_compatible` rule the window applies to its
+                # own leader. A plain union was tried first and is wrong: it let
+                # "My mobile number is ..." join a [desk phone] group and, being
+                # newer, take the lead (3 regressions in test_round5_temporal /
+                # test_vault). When fewer than two members survive, nothing about
+                # this question is a revision chain of the tagged attribute, and
+                # the 0.8.3 behaviour is kept unchanged.
+                order = np.concatenate([group, win])
+                marked = (self._revision_marks(rows, order) if rows is not None
+                          else np.zeros(order.size, dtype=bool))
+                marked[0] = False
+                kept = order[self._tag_compatible(ent, order, marked)]
+                group = np.unique(kept) if kept.size >= 2 else win
+            elif group.size < 2:
                 group = win
             elif win.size:
                 group = np.union1d(group, win)
